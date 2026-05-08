@@ -157,6 +157,11 @@ export default function App() {
               Agent Loop (DeepSeek)
             </button>
           </div>
+          {agentMode && (
+            <div style={{ fontSize: '12px', color: '#e67e22', background: '#fef9f0', border: '1px solid #f0c060', borderRadius: '6px', padding: '8px 10px', lineHeight: '1.5' }}>
+              ⚠️ <strong>Đang thử nghiệm</strong> — Agent Loop có thể chưa ổn định. Nếu gặp lỗi, thử lại hoặc dùng chế độ Vẽ thẳng.
+            </div>
+          )}
         </section>
 
         <section className="section">
