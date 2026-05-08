@@ -12,6 +12,13 @@ dist
 dist-ssr
 *.local
 
+get-socket/
+huongdan.txt
+architecture_full.md
+split.txt
+result.csv
+ARCHITECTURE.md
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
