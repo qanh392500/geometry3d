@@ -1,0 +1,1715 @@
+================================================================
+FLOW TỔNG QUÁT
+================================================================
+
+prompt + đề bài + danh sách MÔ TẢ tool -> api/gemma4 => chọn 1 tool (1)
+
+(1) + định nghĩa JSON của tool đó -> api/gemma4 => json_delta  (2)
+    json_delta append vào json_scene hiện tại
+
+(1) + "đã dùng tool X, scene hiện tại: " + json_scene + danh sách MÔ TẢ tool
+    -> api/gemma4 => chọn tool tiếp theo (3)
+
+(3) + định nghĩa JSON của tool đó -> api/gemma4 => json_delta2  (4)
+    json_delta2 append vào json_scene
+
+... lặp cho đến khi AI chọn DONE -> render json_scene
+
+
+
+================================================================
+NGUYÊN TẮC JSON DELTA
+================================================================
+
+Mỗi tool chỉ trả về PHẦN NÓ THÊM VÀO, không viết lại toàn bộ:
+
+json_delta = {
+  vertices: [...],   // chỉ các vertex mới
+  edges:    [...],   // chỉ các edge mới
+  faces:    [...],   // chỉ các face mới
+  annotations: [...] // chỉ các annotation mới
+}
+
+Merge: json_scene.vertices = [...json_scene.vertices, ...json_delta.vertices]
+       (tương tự edges, faces, annotations)
+
+Resolver tự xử lý dependency giữa các vertex (multi-pass).
+Vertex compute có thể tham chiếu vertex từ bất kỳ tool nào trước đó.
+
+
+
+================================================================
+DANH SÁCH TOOL — MÔ TẢ (dùng cho Router)
+================================================================
+
+[VẼ KHỐI CƠ BẢN]
+  ve_hinh_chop        — Vẽ hình chóp đều hoặc không đều từ đáy đa giác
+  ve_hinh_chop_cut    — Vẽ hình chóp cụt đều (chỉ hỗ trợ chóp cụt đều)
+  ve_hinh_lang_tru    — Vẽ lăng trụ đều hoặc xiên từ đáy đa giác
+  ve_hinh_hop_chu_nhat — Vẽ hình hộp chữ nhật (3 kích thước)
+  ve_hinh_lap_phuong  — Vẽ hình lập phương (1 kích thước)
+  ve_hinh_tru         — Vẽ hình trụ (bán kính + chiều cao)
+  ve_hinh_cau         — Vẽ hình cầu (tâm + bán kính)
+
+[LẤY THÊM ĐIỂM]
+  lay_toa_do          — Thêm điểm bằng tọa độ (x, y, z) tường minh
+  lay_trung_diem      — Lấy trung điểm của đoạn thẳng
+  lay_trong_tam       — Lấy trọng tâm của đa giác
+  lay_tam_ngoai_tiep  — Lấy tâm đường tròn ngoại tiếp tam giác
+  lay_tam_noi_tiep    — Lấy tâm đường tròn nội tiếp tam giác
+  lay_diem_chia       — Lấy điểm chia đoạn thẳng theo tỉ số m:n
+  lay_doi_xung_duong  — Lấy điểm đối xứng qua đường thẳng
+  lay_doi_xung_mat    — Lấy điểm đối xứng qua mặt phẳng
+  lay_hinh_chieu_duong — Lấy hình chiếu (chân vuông góc) lên đường thẳng
+  lay_hinh_chieu_mat  — Lấy hình chiếu (chân vuông góc) lên mặt phẳng
+  lay_giao_2_duong    — Lấy giao điểm 2 đường thẳng
+  lay_giao_duong_mat  — Lấy giao điểm đường thẳng và mặt phẳng
+
+[VẼ THÊM ĐƯỜNG / ĐOẠN]
+  ve_canh             — Nối 2 điểm thành cạnh
+  lay_giao_tuyen      — Lấy giao tuyến 2 mặt phẳng (trả về 2 điểm + edge)
+  ve_duong_song_song  — Vẽ đường qua M song song với đường d
+  ve_duong_vuong_goc_mat — Vẽ đường qua M vuông góc với mặt phẳng (ABC)
+  ve_duong_phan_giac  — Vẽ đường phân giác của góc tại đỉnh V
+
+[VẼ THÊM MẶT PHẲNG]
+  lay_thiet_dien      — Lấy thiết diện (mặt cắt) qua các điểm cho trước
+  ve_mat_3_diem       — Vẽ mặt phẳng đi qua 3 điểm
+  ve_mat_song_song    — Vẽ mặt phẳng qua AB song song với CD
+  ve_mat_song_song_mp — Vẽ mặt phẳng qua A song song với mặt phẳng (CDE)
+  ve_mat_vuong_goc_d  — Vẽ mặt phẳng qua A vuông góc với đường CD
+  ve_mat_vuong_goc_mp — Vẽ mặt phẳng qua AB vuông góc với mặt phẳng (CDE)
+
+[TÙY CHỈNH]
+  doi_mau_canh        — Đổi màu một hoặc nhiều cạnh
+  doi_mau_mat         — Đổi màu một hoặc nhiều mặt
+  doi_day_canh        — Đổi độ dày cạnh
+
+[KẾT THÚC]
+  DONE                — Đã vẽ xong, render scene hiện tại
+
+
+
+================================================================
+ĐỊNH NGHĨA JSON TỪNG TOOL (dùng cho Executor)
+================================================================
+
+------------------------------------------------------------------------
+TOOL: ve_hinh_chop
+Params từ AI: { ten_dinh: string, ten_day: string[], canh: number, cao: number }
+Ví dụ: { ten_dinh: "S", ten_day: ["A","B","C","D"], canh: 2, cao: 3 }
+
+Công thức đặt đáy tứ giác đều cạnh a tại y=0:
+  A = (-a/2, 0, -a/2)
+  B = ( a/2, 0, -a/2)
+  C = ( a/2, 0,  a/2)
+  D = (-a/2, 0,  a/2)
+
+Công thức đặt đáy tam giác đều cạnh a tại y=0:
+  A = (0,       0,  a/√3)
+  B = (-a/2,    0, -a/(2√3))
+  C = ( a/2,    0, -a/(2√3))
+
+
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "A", "x": ..., "y": 0, "z": ... },
+    { "id": "B", "x": ..., "y": 0, "z": ... },
+    ...
+    { "id": "S", "compute": "apex_regular", "base": ["A","B",...], "height": cao }
+  ],
+  "edges": [
+    { "from": "A", "to": "B" },
+    { "from": "B", "to": "C" },
+    ...
+    { "from": "S", "to": "A" },
+    ...
+  ],
+  "faces": [
+    { "vertices": ["A","B","C","D"] },
+    { "vertices": ["S","A","B"] },
+    ...
+  ],
+  "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: ve_hinh_chop_cut
+Params: { ten_day_lon: string[], ten_day_nho: string[], canh_lon: number, canh_nho: number, cao: number }
+Ví dụ: { ten_day_lon: ["A","B","C","D"], ten_day_nho: ["A'","B'","C'","D'"], canh_lon: 4, canh_nho: 2, cao: 3 }
+
+Công thức: đáy lớn tại y=0 (giống ve_hinh_chop tứ giác đều cạnh canh_lon)
+           đáy nhỏ = scale đáy lớn với tỉ số (canh_nho/canh_lon) rồi translate lên cao
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "A", "x": ..., "y": 0, "z": ... },
+    ...
+    { "id": "A'", "compute": "scale_from", "point": "A", "center": "O_day_lon", "k": canh_nho/canh_lon },
+    // sau đó translate lên: dùng compute translate với vector [0, cao, 0] từ điểm đã scale
+    // HOẶC đặt tọa độ tường minh
+  ],
+  "edges": [ /* 4 cạnh đáy lớn + 4 cạnh đáy nhỏ + 4 cạnh bên */ ],
+  "faces": [ /* đáy lớn + đáy nhỏ + 4 mặt bên hình thang */ ],
+  "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: ve_hinh_lang_tru
+Params: { ten_day: string[], ten_dinh: string[], canh: number, cao: number }
+Ví dụ: { ten_day: ["A","B","C"], ten_dinh: ["A'","B'","C'"], canh: 2, cao: 4 }
+
+Công thức: đáy dưới giống ve_hinh_chop (không có đỉnh S)
+           đỉnh trên = translate mỗi điểm đáy lên vector [0, cao, 0]
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "A", "x": ..., "y": 0, "z": ... },
+    { "id": "B", "x": ..., "y": 0, "z": ... },
+    { "id": "C", "x": ..., "y": 0, "z": ... },
+    { "id": "A'", "compute": "translate", "from": "A", "vector": [0, cao, 0] },
+    { "id": "B'", "compute": "translate", "from": "B", "vector": [0, cao, 0] },
+    { "id": "C'", "compute": "translate", "from": "C", "vector": [0, cao, 0] }
+  ],
+  "edges": [
+    { "from": "A", "to": "B" },
+    { "from": "B", "to": "C" },
+    ...
+    { "from": "A", "to": "A'" },
+    ...
+  ],
+  "faces": [
+    { "vertices": ["A","B","C"] },
+    { "vertices": ["A'","B'","C'"] },
+    { "vertices": ["A","B","B'","A'"] },
+    ...
+  ],
+  "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: ve_hinh_hop_chu_nhat
+Params: { ten: string[], dai: number, rong: number, cao: number }
+Ví dụ: { ten: ["A","B","C","D","A'","B'","C'","D'"], dai: 3, rong: 2, cao: 2.5 }
+
+Công thức:
+  A = (0,   0,    0)
+  B = (dai, 0,    0)
+  C = (dai, 0,  rong)
+  D = (0,   0,  rong)
+  A' = translate A [0, cao, 0]
+  B' = translate B [0, cao, 0]
+  C' = translate C [0, cao, 0]
+  D' = translate D [0, cao, 0]
+
+JSON delta: (xem ví dụ examples.ts — Hình hộp chữ nhật)
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: ve_hinh_lap_phuong
+Params: { ten: string[], canh: number }
+Ví dụ: { ten: ["A","B","C","D","A'","B'","C'","D'"], canh: 2 }
+
+Công thức: giống ve_hinh_hop_chu_nhat với dai = rong = cao = canh
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: ve_hinh_tru
+Params: { ten_tam_day: string, ten_tam_tren: string, ban_kinh: number, cao: number }
+Ví dụ: { ten_tam_day: "O", ten_tam_tren: "O'", ban_kinh: 1, cao: 3 }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "O",  "x": 0, "y": 0,   "z": 0 },
+    { "id": "O'", "compute": "translate", "from": "O", "vector": [0, cao, 0] }
+  ],
+  "edges": [],
+  "faces": [],
+  "annotations": []
+}
+// NOTE: hình trụ hiện tại dùng buildSphere pipeline, cần on_circle vertices
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: ve_hinh_cau
+Params: { ten_tam: string, ban_kinh: number, cac_diem_tren_cau: string[] }
+Ví dụ: { ten_tam: "O", ban_kinh: 2, cac_diem_tren_cau: ["A","B","C","D"] }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "O", "x": 0, "y": 0, "z": 0 },
+    { "id": "A", "compute": "on_circle", "center": "O", "radius": 2, "angle": 0,   "plane_normal": [0,1,0] },
+    { "id": "B", "compute": "on_circle", "center": "O", "radius": 2, "angle": 90,  "plane_normal": [0,1,0] },
+    { "id": "C", "compute": "on_circle", "center": "O", "radius": 2, "angle": 180, "plane_normal": [0,1,0] },
+    { "id": "D", "compute": "on_circle", "center": "O", "radius": 2, "angle": 270, "plane_normal": [0,1,0] }
+  ],
+  "edges": [],
+  "faces": [],
+  "annotations": []
+}
+// buildSphere.ts tự detect và render hình cầu khi thấy on_circle
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: lay_toa_do
+Params: { ten: string, x: number, y: number, z: number, label?: string }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "M", "x": 1, "y": 2, "z": 3, "label": "M" }
+  ],
+  "edges": [], "faces": [], "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: lay_trung_diem
+Params: { ten: string, cua: [string, string] }
+Ví dụ: { ten: "M", cua: ["A", "B"] }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "M", "compute": "midpoint", "of": ["A", "B"], "label": "M" }
+  ],
+  "edges": [], "faces": [], "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: lay_trong_tam
+Params: { ten: string, cua: string[] }
+Ví dụ: { ten: "G", cua: ["A", "B", "C"] }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "G", "compute": "centroid", "of": ["A","B","C"], "label": "G" }
+  ],
+  "edges": [], "faces": [], "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: lay_tam_ngoai_tiep
+Params: { ten: string, cua: [string, string, string] }
+Ví dụ: { ten: "O", cua: ["A","B","C"] }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "O", "compute": "circumcenter", "of": ["A","B","C"], "label": "O" }
+  ],
+  "edges": [], "faces": [], "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: lay_tam_noi_tiep
+Params: { ten: string, cua: [string, string, string] }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "I", "compute": "incenter", "of": ["A","B","C"], "label": "I" }
+  ],
+  "edges": [], "faces": [], "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: lay_diem_chia
+Params: { ten: string, tu: string, den: string, m: number, n: number }
+Ví dụ: M chia AB theo tỉ số AM:MB = 1:2 → { ten: "M", tu: "A", den: "B", m: 1, n: 2 }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "M", "compute": "divide_segment", "from": "A", "to": "B", "m": 1, "n": 2 }
+  ],
+  "edges": [], "faces": [], "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: lay_doi_xung_duong
+Params: { ten: string, diem: string, duong: [string, string] }
+Ví dụ: A' đối xứng A qua đường BC → { ten: "A'", diem: "A", duong: ["B","C"] }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "A'", "compute": "reflect_over_line", "point": "A", "line": ["B","C"] }
+  ],
+  "edges": [], "faces": [], "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: lay_doi_xung_mat
+Params: { ten: string, diem: string, mat: string[] }
+Ví dụ: A' đối xứng A qua mặt (BCD) → { ten: "A'", diem: "A", mat: ["B","C","D"] }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "A'", "compute": "reflect_over_plane", "point": "A", "plane": ["B","C","D"] }
+  ],
+  "edges": [], "faces": [], "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: lay_hinh_chieu_duong
+Params: { ten: string, diem: string, duong: [string, string] }
+Ví dụ: H là hình chiếu S lên AB → { ten: "H", diem: "S", duong: ["A","B"] }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "H", "compute": "foot_to_line", "from": "S", "line": ["A","B"], "label": "H" }
+  ],
+  "edges": [
+    { "from": "S", "to": "H", "color": "#e74c3c" }
+  ],
+  "faces": [],
+  "annotations": [
+    { "type": "right_angle_mark", "a": "S", "vertex": "H", "b": "A" }
+  ]
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: lay_hinh_chieu_mat
+Params: { ten: string, diem: string, mat: string[] }
+Ví dụ: H là hình chiếu S lên mặt (ABCD) → { ten: "H", diem: "S", mat: ["A","B","C"] }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "H", "compute": "foot_to_plane", "from": "S", "plane": ["A","B","C"], "label": "H" }
+  ],
+  "edges": [
+    { "from": "S", "to": "H", "color": "#e74c3c" }
+  ],
+  "faces": [],
+  "annotations": [
+    { "type": "right_angle_mark", "a": "S", "vertex": "H", "b": "A" }
+  ]
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: lay_giao_2_duong
+Params: { ten: string, duong1: [string, string], duong2: [string, string] }
+Ví dụ: { ten: "M", duong1: ["A","C"], duong2: ["B","D"] }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "M", "compute": "intersect_line_line", "line1": ["A","C"], "line2": ["B","D"] }
+  ],
+  "edges": [], "faces": [], "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: lay_giao_duong_mat
+Params: { ten: string, duong: [string, string], mat: string[] }
+Ví dụ: { ten: "M", duong: ["S","A"], mat: ["B","C","D"] }
+
+JSON delta:
+{
+  "vertices": [
+    { "id": "M", "compute": "intersect_line_plane", "line": ["S","A"], "plane": ["B","C","D"] }
+  ],
+  "edges": [], "faces": [], "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: ve_canh
+Params: { tu: string, den: string, color?: string, label?: string }
+
+JSON delta:
+{
+  "vertices": [],
+  "edges": [
+    { "from": "S", "to": "H", "color": "#e74c3c", "label": "SH" }
+  ],
+  "faces": [], "annotations": []
+}
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: doi_mau_canh
+Params: { canh: [string, string], color: string }
+// NOTE: tool này KHÔNG append — nó UPDATE edge trong json_scene hiện tại
+// Tìm edge {from, to} hoặc {from: to, to: from} và đổi color
+------------------------------------------------------------------------
+
+------------------------------------------------------------------------
+TOOL: doi_mau_mat
+Params: { mat: string[], color: string, opacity?: number }
+// NOTE: tool này UPDATE face trong json_scene hiện tại
+------------------------------------------------------------------------
+
+
+
+
+h1 -> h2 -> h3 -> ......
+
+VẼ KHỐI CƠ BẢN
+    vẽ hình chóp cụt // chỉ hỗ trợ chóp cụt đều -> đáy + đỉnh + chiều cap chóp cụt
+    vẽ hình chóp -> đáy + đỉnh
+    vẽ hình lăng trụ -> đáy + đỉnh + góc
+    vẽ hình hộp
+    vẽ hình hộp chữ nhật
+    vẽ hình lập phương
+    vẽ hình trụ 
+    vẽ hình cầu
+
+
+LẤY THÊM ĐIỂM
+    lấy theo tọa độ
+    lấy trung điểm
+    lấy trọng tâm
+    lấy tâm đường tròn ngoại tiếp
+    lấy tâm đường tròn nội tiếp
+    lấy điểm chia theo cạnh
+    lấy đối xứng
+        qua đường thẳng
+        qua mặt phẳng
+    lấy hình chiếu
+        lên đường thẳng
+        lên mặt phẳng
+    lấy giao điểm 2 đường thẳng
+    lấy giao điểm đường thẳng mặt phẳng 
+
+VẼ THÊM ĐƯỜNG THẲNG / ĐOẠN THẲNG 
+    nối 2 điểm
+        thành đường thẳng 
+        thành cạnh
+    lấy giao tuyến
+    vẽ đường thẳng đi qua M và song song với d 
+    vẽ đường thẳng đi qua M và vuông góc với (ABC)
+    vẽ đường phân giác của góc 
+
+
+
+VẼ THÊM MẶT PHẲNG 
+    lấy thiết diện
+    vẽ mặt phẳng đi qua 3 điểm 
+    vẽ mặt phẳng đi qua AB và song song với CD 
+    vẽ mặt phảng đi qua A và song song với (CDE)
+    vẽ mặt phẳng đi qua A và vuông góc với CD
+    vẽ mặt phẳng đi qua AB và vuông góc với (CDE)
+
+
+
+TÙY CHỈNH THỊ GIÁC
+    đổi màu cạnh
+    đổi màu mặt phẳng
+    độ dày cạnh 
+    
+TÍNH TOÁN 
+    tính thể tích
+    tính góc
+    tính độ dài
+
+
+
+
+OK, mình thiết kế lại toàn bộ. Trước khi đi vào chi tiết, mình muốn nêu các vấn đề của flow cũ để bạn thấy lý do thay đổi — không phải mình "tự ý" đổi.
+
+## Vấn đề của flow cũ
+
+**1. JSON tích lũy gửi lại mỗi turn → context bùng nổ.** Sau 10 bước, prompt chứa toàn bộ JSON 10 bước trước. Với scene phức tạp, JSON có thể vài KB. Gemma3-4B context 8K token sẽ vỡ rất nhanh, và càng gần cuối context router càng dễ nhầm.
+
+**2. Router không biết "đề đã làm xong những gì về mặt ngữ nghĩa".** AI thấy JSON `{vertices: [...], edges: [...]}` nhưng đó là dữ liệu thấp tầng. Câu hỏi router cần trả lời là "đề bài đã được vẽ tới đâu?", không phải "scene có những vertex nào?". Cho JSON xem là cho sai thông tin.
+
+**3. Không có validation giữa các bước.** Nếu Gemma sinh sai params bước 3, lỗi đó truyền hết các bước sau. Khi DONE mới phát hiện thì không sửa được.
+
+**4. Không có cơ chế "đề bài còn gì chưa làm".** AI tự quyết bao giờ DONE, dễ bỏ sót yêu cầu. Đề bảo "vẽ chóp, lấy trung điểm M của SA, vẽ MH" → AI có thể DONE sau khi vẽ chóp.
+
+**5. Không có rollback.** Nếu bước 5 sai, không có cách nào quay lại bước 4 mà không chạy lại từ đầu.
+
+---
+
+## Thiết kế mới — Two-track Agent Loop
+
+Ý tưởng cốt lõi: tách **memory ngữ nghĩa** (cao tầng, để AI suy luận) khỏi **memory cấu trúc** (thấp tầng, để executor build scene). AI chỉ đọc cái thứ nhất, executor chỉ ghi cái thứ hai.
+
+### Kiến trúc tổng thể
+
+```
+                    ┌─────────────────────────────────┐
+                    │       AGENT STATE (memory)       │
+                    │                                  │
+                    │  ┌──────────┐    ┌────────────┐ │
+                    │  │ semantic │    │   scene    │ │
+                    │  │  memory  │    │  (json)    │ │
+                    │  └──────────┘    └────────────┘ │
+                    │     ↑                  ↑        │
+                    │     │                  │        │
+                    │   AI đọc            executor    │
+                    │                       ghi       │
+                    └─────────────────────────────────┘
+                              ↑           ↑
+                              │           │
+                    ┌─────────┴───┐   ┌──┴──────────┐
+                    │   Planner   │   │  Executor   │
+                    │  (Gemma)    │   │ (deterministic)│
+                    └─────────────┘   └─────────────┘
+```
+
+### Components
+
+**1. Semantic memory** — checklist + diễn giải cao tầng:
+```
+{
+  "de_bai_goc": "Cho hình chóp S.ABCD đáy là hình vuông cạnh 2, SA vuông góc đáy, SA = 3. Gọi M là trung điểm SA. Vẽ MH vuông góc với (SBC).",
+  
+  "yeu_cau": [
+    { "id": "y1", "mo_ta": "Vẽ hình chóp S.ABCD đáy vuông cạnh 2", "trang_thai": "xong", "tool_da_dung": ["extrude"] },
+    { "id": "y2", "mo_ta": "Đánh dấu SA vuông góc đáy",            "trang_thai": "xong", "tool_da_dung": ["danh_dau_vuong_goc"] },
+    { "id": "y3", "mo_ta": "Lấy M là trung điểm SA",               "trang_thai": "xong", "tool_da_dung": ["lay_diem"] },
+    { "id": "y4", "mo_ta": "Vẽ MH vuông góc với mặt (SBC)",        "trang_thai": "dang_lam", "tool_da_dung": ["lay_diem"] },
+    { "id": "y5", "mo_ta": "Vẽ đoạn MH",                            "trang_thai": "chua_lam", "tool_da_dung": [] }
+  ],
+  
+  "diem_da_co": ["S","A","B","C","D","M","H"],
+  "ghi_chu": "H là chân vuông góc của M lên (SBC), đã có"
+}
+```
+
+**2. Scene** — JSON cấu trúc thật, append-only, executor toàn quyền.
+
+**3. History** — log các action đã thực hiện (để rollback, để debug):
+```
+[
+  { "step": 1, "tool": "extrude", "params": {...}, "delta": {...}, "snapshot_id": 1 },
+  { "step": 2, "tool": "danh_dau_vuong_goc", "params": {...}, "delta": {...}, "snapshot_id": 2 },
+  ...
+]
+```
+
+`snapshot_id` chỉ vào scene state sau bước đó (immutable snapshots, dùng để rollback).
+
+---
+
+## Flow chi tiết
+
+### Bước 0 — Khởi tạo (gọi LLM 1 lần)
+
+**Goal**: bóc tách đề bài thành checklist các yêu cầu.
+
+```
+PROMPT_DECOMPOSE:
+"""
+Bạn là trợ lý phân tích đề toán hình học.
+Hãy bóc tách đề bài sau thành danh sách các YÊU CẦU VẼ riêng biệt.
+Mỗi yêu cầu là một thao tác hình học cụ thể.
+
+Đề bài: {de_bai}
+
+Trả về JSON:
+{
+  "yeu_cau": [
+    { "id": "y1", "mo_ta": "..." },
+    ...
+  ],
+  "diem_dac_biet": ["S","A","B","C","D","M",...],
+  "ghi_chu": "..."
+}
+
+Ví dụ:
+Đề: "Cho chóp S.ABC. Gọi M là trung điểm AB. Vẽ SM."
+Output:
+{
+  "yeu_cau": [
+    {"id":"y1","mo_ta":"Vẽ hình chóp S.ABC"},
+    {"id":"y2","mo_ta":"Lấy M là trung điểm AB"},
+    {"id":"y3","mo_ta":"Vẽ đoạn SM"}
+  ],
+  "diem_dac_biet": ["S","A","B","C","M"],
+  "ghi_chu": ""
+}
+"""
+```
+
+Khởi tạo state:
+```typescript
+state = {
+  semantic: { de_bai_goc, yeu_cau: [...].map(y => ({...y, trang_thai: "chua_lam", tool_da_dung: []})), diem_da_co: [], ghi_chu: "" },
+  scene: { vertices: [], edges: [], faces: [], annotations: [] },
+  history: [],
+  step: 0
+}
+```
+
+### Bước n — Vòng lặp chính (3 sub-call mỗi vòng)
+
+#### Sub-call 1: PLAN — chọn yêu cầu tiếp theo và tool
+
+```
+PROMPT_PLAN:
+"""
+Bạn là agent vẽ hình. Đây là trạng thái hiện tại:
+
+Đề bài gốc: {de_bai}
+
+Các yêu cầu:
+- y1: {mo_ta_y1} [{trang_thai_y1}]
+- y2: {mo_ta_y2} [{trang_thai_y2}]
+...
+
+Các điểm đã có trong scene: {diem_da_co}
+Ghi chú: {ghi_chu}
+
+Các tool có sẵn:
+{danh_sach_mo_ta_tool}
+
+Nhiệm vụ: chọn yêu cầu tiếp theo cần làm và tool nào nên dùng.
+
+Trả về JSON:
+{
+  "yeu_cau_id": "y4",
+  "tool": "lay_diem",
+  "ly_do": "..."  // 1 câu giải thích
+}
+
+Nếu tất cả yêu cầu đã xong, trả về:
+{ "tool": "DONE" }
+"""
+```
+
+#### Sub-call 2: EXECUTE — sinh params cho tool đã chọn
+
+```
+PROMPT_EXECUTE:
+"""
+Bạn cần sinh params cho tool {tool_name}.
+
+Yêu cầu cần làm: {mo_ta_yeu_cau}
+Lý do chọn tool này: {ly_do}
+Đề bài gốc: {de_bai}
+Các điểm đã có: {diem_da_co}
+
+Schema của tool {tool_name}:
+{json_schema_cua_tool}
+
+Ví dụ:
+{few_shot_examples}
+
+Trả về JSON params:
+"""
+```
+
+#### Sub-call 3 (deterministic, KHÔNG gọi LLM): VALIDATE + APPLY
+
+```typescript
+function validateAndApply(tool, params, state) {
+  // 1. Validate schema
+  const error = validateSchema(tool, params);
+  if (error) return { ok: false, error, retry: true };
+  
+  // 2. Validate semantic (vd: tool tham chiếu đến điểm chưa tồn tại?)
+  const semErr = validateSemantic(tool, params, state.scene);
+  if (semErr) return { ok: false, error: semErr, retry: true };
+  
+  // 3. Generate delta
+  const delta = generateDelta(tool, params);
+  
+  // 4. Apply (immutable)
+  const newScene = mergeScene(state.scene, delta);
+  
+  // 5. Try resolve để chắc chắn không có dependency lỗi
+  const resolved = resolveScene(newScene);
+  if (resolved.error) return { ok: false, error: resolved.error, retry: true };
+  
+  // 6. Update semantic memory
+  const newSemantic = updateSemantic(state.semantic, tool, params, current_yeu_cau_id);
+  
+  // 7. Append history
+  const newHistory = [...state.history, { step: state.step+1, tool, params, delta, snapshot_id: state.step+1 }];
+  
+  return { 
+    ok: true, 
+    newState: { semantic: newSemantic, scene: newScene, history: newHistory, step: state.step+1 } 
+  };
+}
+```
+
+`updateSemantic` cập nhật `trang_thai` của `yeu_cau_id` thành `xong` nếu logic cho phép, push tool vào `tool_da_dung`, append điểm mới vào `diem_da_co`.
+
+#### Retry logic
+
+Nếu validate fail, gọi lại Sub-call 2 với error feedback:
+
+```
+PROMPT_EXECUTE_RETRY:
+"""
+Lần trước bạn sinh params: {params_loi}
+Lỗi: {error_message}
+
+Hãy sinh lại params đúng theo schema.
+{phần còn lại như PROMPT_EXECUTE}
+"""
+```
+
+Tối đa 2 retry. Nếu vẫn fail, đánh dấu yêu cầu là `loi`, log lại, chuyển sang yêu cầu khác.
+
+### Kết thúc
+
+Khi PLAN trả về `tool: "DONE"`, hoặc tất cả yêu cầu là `xong`/`loi`:
+- Nếu còn yêu cầu `chua_lam` hoặc `loi` → cảnh báo cho user
+- Render `state.scene`
+
+---
+
+## Quản lý context size
+
+Đây là phần critical với Gemma3-4B. Mình ước lượng:
+
+```
+PROMPT_PLAN size = ~500 tokens (system) + ~200 (yeu_cau) + ~50 (diem_da_co) 
+                 + ~1500 (mô tả 14 tool) ≈ 2300 tokens. OK.
+
+PROMPT_EXECUTE size = ~300 (system) + ~100 (yeu_cau context) + ~800 (schema + examples)
+                    ≈ 1200 tokens. OK.
+```
+
+Quan trọng: **không bao giờ gửi `state.scene` (JSON đầy đủ) vào LLM**. Chỉ gửi `state.semantic` (đã được tóm tắt sẵn). `diem_da_co` là cái duy nhất AI cần biết về scene để tham chiếu khi sinh params.
+
+Khi `yeu_cau` quá nhiều (>15), tóm tắt: chỉ giữ các yêu cầu `dang_lam` + `chua_lam`, các `xong` thì giữ id và mô tả ngắn.
+
+---
+
+## JSON Schema chính thức cho từng tool
+
+Mình dùng JSON Schema Draft-07. Tool name và params đều theo spec ở turn trước.
+
+### Tool registry
+
+```json
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "tool": {
+      "type": "string",
+      "enum": [
+        "extrude", "ve_hinh_tru", "ve_hinh_non", "ve_hinh_cau",
+        "lay_toa_do", "lay_diem",
+        "ve_duong", "ve_mat",
+        "ve_canh",
+        "danh_dau_vuong_goc", "nhan_doan", "nhan_goc", "dau_song_song", "dau_bang_nhau",
+        "doi_mau_canh", "doi_mau_mat", "doi_kieu_canh",
+        "DONE"
+      ]
+    },
+    "params": { "type": "object" }
+  },
+  "required": ["tool", "params"]
+}
+```
+
+### 1. `extrude`
+
+```json
+{
+  "$id": "tool.extrude",
+  "type": "object",
+  "required": ["ten_day", "day_loai", "dinh_loai", "cao"],
+  "properties": {
+    "ten_day": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+      "minItems": 3,
+      "maxItems": 12
+    },
+    "day_loai": {
+      "type": "string",
+      "enum": ["tam_giac_deu", "tu_giac_deu", "chu_nhat", "ngu_giac_deu", "luc_giac_deu", "tuy_y"]
+    },
+    "day_canh":   { "type": "number", "exclusiveMinimum": 0 },
+    "day_dai":    { "type": "number", "exclusiveMinimum": 0 },
+    "day_rong":   { "type": "number", "exclusiveMinimum": 0 },
+    "day_toa_do": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": { "type": "number" },
+        "minItems": 3, "maxItems": 3
+      }
+    },
+    "dinh_loai": {
+      "type": "string",
+      "enum": ["apex", "translate", "scale_translate"]
+    },
+    "dinh_ten":      { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "dinh_ten_list": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" }
+    },
+    "cao":   { "type": "number", "exclusiveMinimum": 0 },
+    "ti_so": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "day_loai": { "enum": ["tam_giac_deu","tu_giac_deu","ngu_giac_deu","luc_giac_deu"] }}, "required": ["day_loai"] },
+      "then": { "required": ["day_canh"] }
+    },
+    {
+      "if": { "properties": { "day_loai": { "const": "chu_nhat" }}, "required": ["day_loai"] },
+      "then": { "required": ["day_dai", "day_rong"] }
+    },
+    {
+      "if": { "properties": { "day_loai": { "const": "tuy_y" }}, "required": ["day_loai"] },
+      "then": { "required": ["day_toa_do"] }
+    },
+    {
+      "if": { "properties": { "dinh_loai": { "const": "apex" }}, "required": ["dinh_loai"] },
+      "then": { "required": ["dinh_ten"] }
+    },
+    {
+      "if": { "properties": { "dinh_loai": { "enum": ["translate","scale_translate"] }}, "required": ["dinh_loai"] },
+      "then": { "required": ["dinh_ten_list"] }
+    },
+    {
+      "if": { "properties": { "dinh_loai": { "const": "scale_translate" }}, "required": ["dinh_loai"] },
+      "then": { "required": ["ti_so"] }
+    }
+  ]
+}
+```
+
+### 2. `ve_hinh_tru`
+
+```json
+{
+  "$id": "tool.ve_hinh_tru",
+  "type": "object",
+  "required": ["ten_tam_day", "ten_tam_tren", "ban_kinh", "cao"],
+  "properties": {
+    "ten_tam_day":  { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "ten_tam_tren": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "ban_kinh":     { "type": "number", "exclusiveMinimum": 0 },
+    "cao":          { "type": "number", "exclusiveMinimum": 0 }
+  }
+}
+```
+
+### 3. `ve_hinh_non`
+
+```json
+{
+  "$id": "tool.ve_hinh_non",
+  "type": "object",
+  "required": ["ten_tam_day", "ten_dinh", "ban_kinh", "cao"],
+  "properties": {
+    "ten_tam_day": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "ten_dinh":    { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "ban_kinh":    { "type": "number", "exclusiveMinimum": 0 },
+    "cao":         { "type": "number", "exclusiveMinimum": 0 }
+  }
+}
+```
+
+### 4. `ve_hinh_cau`
+
+```json
+{
+  "$id": "tool.ve_hinh_cau",
+  "type": "object",
+  "required": ["ten_tam", "ban_kinh"],
+  "properties": {
+    "ten_tam":            { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "ban_kinh":           { "type": "number", "exclusiveMinimum": 0 },
+    "cac_diem_tren_cau":  {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" }
+    }
+  }
+}
+```
+
+### 5. `lay_toa_do`
+
+```json
+{
+  "$id": "tool.lay_toa_do",
+  "type": "object",
+  "required": ["ten", "x", "y", "z"],
+  "properties": {
+    "ten":   { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "x":     { "type": "number" },
+    "y":     { "type": "number" },
+    "z":     { "type": "number" },
+    "label": { "type": "string" }
+  }
+}
+```
+
+### 6. `lay_diem`
+
+```json
+{
+  "$id": "tool.lay_diem",
+  "type": "object",
+  "required": ["ten", "phep"],
+  "properties": {
+    "ten":  { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "phep": {
+      "type": "string",
+      "enum": ["midpoint","centroid","circumcenter","incenter","divide","reflect","project","intersect"]
+    },
+    "cua": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" }
+    },
+    "tu":  { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "den": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "m":   { "type": "number", "exclusiveMinimum": 0 },
+    "n":   { "type": "number", "exclusiveMinimum": 0 },
+    "diem":      { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "qua_loai":  { "type": "string", "enum": ["duong","mat","diem"] },
+    "qua_data":  {
+      "oneOf": [
+        { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+        { "type": "array",  "items": { "type": "string" }, "minItems": 2 }
+      ]
+    },
+    "doi1_loai": { "type": "string", "enum": ["duong","mat"] },
+    "doi1_data": { "type": "array", "items": { "type": "string" }, "minItems": 2 },
+    "doi2_loai": { "type": "string", "enum": ["duong","mat"] },
+    "doi2_data": { "type": "array", "items": { "type": "string" }, "minItems": 2 }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "phep": { "enum": ["midpoint","centroid","circumcenter","incenter"] }}, "required": ["phep"] },
+      "then": { "required": ["cua"] }
+    },
+    {
+      "if": { "properties": { "phep": { "const": "divide" }}, "required": ["phep"] },
+      "then": { "required": ["tu","den","m","n"] }
+    },
+    {
+      "if": { "properties": { "phep": { "enum": ["reflect","project"] }}, "required": ["phep"] },
+      "then": { "required": ["diem","qua_loai","qua_data"] }
+    },
+    {
+      "if": { "properties": { "phep": { "const": "intersect" }}, "required": ["phep"] },
+      "then": { "required": ["doi1_loai","doi1_data","doi2_loai","doi2_data"] }
+    }
+  ]
+}
+```
+
+### 7. `ve_duong`
+
+```json
+{
+  "$id": "tool.ve_duong",
+  "type": "object",
+  "required": ["qua", "loai"],
+  "properties": {
+    "qua":  { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "loai": { "type": "string", "enum": ["song_song","vuong_goc","phan_giac"] },
+    "voi_loai": { "type": "string", "enum": ["duong","mat","vector"] },
+    "voi_data": {
+      "oneOf": [
+        { "type": "array", "items": { "type": "string" }, "minItems": 2 },
+        { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+      ]
+    },
+    "goc_diem": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+      "minItems": 3, "maxItems": 3
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "loai": { "enum": ["song_song","vuong_goc"] }}, "required": ["loai"] },
+      "then": { "required": ["voi_loai","voi_data"] }
+    },
+    {
+      "if": { "properties": { "loai": { "const": "phan_giac" }}, "required": ["loai"] },
+      "then": { "required": ["goc_diem"] }
+    }
+  ]
+}
+```
+
+### 8. `ve_mat`
+
+```json
+{
+  "$id": "tool.ve_mat",
+  "type": "object",
+  "required": ["loai"],
+  "properties": {
+    "loai": { "type": "string", "enum": ["qua_3_diem","qua_song_song","qua_vuong_goc","thiet_dien"] },
+    "ba_diem": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+      "minItems": 3, "maxItems": 3
+    },
+    "chua_duong": {
+      "type": "array",
+      "items": { "type": "string" }, "minItems": 2, "maxItems": 2
+    },
+    "song_song_voi_loai": { "type": "string", "enum": ["duong","mat"] },
+    "song_song_voi_data": {
+      "type": "array", "items": { "type": "string" }, "minItems": 2
+    },
+    "chua_loai": { "type": "string", "enum": ["diem","duong"] },
+    "chua_data": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "type": "string" }, "minItems": 2, "maxItems": 2 }
+      ]
+    },
+    "vuong_goc_voi_loai": { "type": "string", "enum": ["duong","mat"] },
+    "vuong_goc_voi_data": {
+      "type": "array", "items": { "type": "string" }, "minItems": 2
+    },
+    "cat_qua_diem": {
+      "type": "array", "items": { "type": "string" }, "minItems": 1
+    },
+    "cat_khoi": { "type": "string" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "loai": { "const": "qua_3_diem" }}, "required": ["loai"] },
+      "then": { "required": ["ba_diem"] }
+    },
+    {
+      "if": { "properties": { "loai": { "const": "qua_song_song" }}, "required": ["loai"] },
+      "then": { "required": ["chua_duong","song_song_voi_loai","song_song_voi_data"] }
+    },
+    {
+      "if": { "properties": { "loai": { "const": "qua_vuong_goc" }}, "required": ["loai"] },
+      "then": { "required": ["chua_loai","chua_data","vuong_goc_voi_loai","vuong_goc_voi_data"] }
+    },
+    {
+      "if": { "properties": { "loai": { "const": "thiet_dien" }}, "required": ["loai"] },
+      "then": { "required": ["cat_qua_diem"] }
+    }
+  ]
+}
+```
+
+### 9. `ve_canh`
+
+```json
+{
+  "$id": "tool.ve_canh",
+  "type": "object",
+  "required": ["tu", "den"],
+  "properties": {
+    "tu":     { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "den":    { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9'_]*$" },
+    "color":  { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+    "style":  { "type": "string", "enum": ["solid","dashed","dotted"] },
+    "do_day": { "type": "number", "exclusiveMinimum": 0 },
+    "label":  { "type": "string" }
+  }
+}
+```
+
+### 10. `danh_dau_vuong_goc`
+
+```json
+{
+  "$id": "tool.danh_dau_vuong_goc",
+  "type": "object",
+  "required": ["tai", "voi"],
+  "properties": {
+    "tai": { "type": "string" },
+    "voi": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 2, "maxItems": 2
+    }
+  }
+}
+```
+
+### 11. `nhan_doan`
+
+```json
+{
+  "$id": "tool.nhan_doan",
+  "type": "object",
+  "required": ["doan", "van_ban"],
+  "properties": {
+    "doan": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 2, "maxItems": 2
+    },
+    "van_ban": { "type": "string" },
+    "vi_tri":  { "type": "string", "enum": ["giua","dau","cuoi"] }
+  }
+}
+```
+
+### 12. `nhan_goc`
+
+```json
+{
+  "$id": "tool.nhan_goc",
+  "type": "object",
+  "required": ["goc", "van_ban"],
+  "properties": {
+    "goc": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 3, "maxItems": 3
+    },
+    "van_ban": { "type": "string" }
+  }
+}
+```
+
+### 13. `dau_song_song`
+
+```json
+{
+  "$id": "tool.dau_song_song",
+  "type": "object",
+  "required": ["cac_doan", "so_gach"],
+  "properties": {
+    "cac_doan": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": { "type": "string" },
+        "minItems": 2, "maxItems": 2
+      },
+      "minItems": 2
+    },
+    "so_gach": { "type": "integer", "minimum": 1, "maximum": 3 }
+  }
+}
+```
+
+### 14. `dau_bang_nhau`
+
+```json
+{
+  "$id": "tool.dau_bang_nhau",
+  "type": "object",
+  "required": ["cac_doan", "so_vach"],
+  "properties": {
+    "cac_doan": {
+      "type": "array",
+      "items": {
+        "type": "array", "items": { "type": "string" },
+        "minItems": 2, "maxItems": 2
+      },
+      "minItems": 2
+    },
+    "so_vach": { "type": "integer", "minimum": 1, "maximum": 3 }
+  }
+}
+```
+
+### 15. `doi_mau_canh`
+
+```json
+{
+  "$id": "tool.doi_mau_canh",
+  "type": "object",
+  "required": ["canh", "color"],
+  "properties": {
+    "canh": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 2, "maxItems": 2
+    },
+    "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+  }
+}
+```
+
+### 16. `doi_mau_mat`
+
+```json
+{
+  "$id": "tool.doi_mau_mat",
+  "type": "object",
+  "required": ["mat", "color"],
+  "properties": {
+    "mat": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 3
+    },
+    "color":   { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+    "opacity": { "type": "number", "minimum": 0, "maximum": 1 }
+  }
+}
+```
+
+### 17. `doi_kieu_canh`
+
+```json
+{
+  "$id": "tool.doi_kieu_canh",
+  "type": "object",
+  "required": ["canh"],
+  "properties": {
+    "canh": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 2, "maxItems": 2
+    },
+    "style":  { "type": "string", "enum": ["solid","dashed","dotted"] },
+    "do_day": { "type": "number", "exclusiveMinimum": 0 }
+  },
+  "anyOf": [
+    { "required": ["style"] },
+    { "required": ["do_day"] }
+  ]
+}
+```
+
+### 18. `DONE`
+
+```json
+{ "$id": "tool.DONE", "type": "object", "properties": {}, "additionalProperties": false }
+```
+
+---
+
+## Pseudo-code agent loop
+
+```typescript
+async function runAgent(de_bai: string): Promise<Scene> {
+  // Bước 0: decompose
+  const decomp = await llm(PROMPT_DECOMPOSE, { de_bai });
+  let state = initState(de_bai, decomp);
+  
+  const MAX_STEPS = 30;
+  
+  while (state.step < MAX_STEPS) {
+    // PLAN
+    const plan = await llmJson(PROMPT_PLAN, {
+      de_bai: state.semantic.de_bai_goc,
+      yeu_cau: summarizeYeuCau(state.semantic.yeu_cau),
+      diem_da_co: state.semantic.diem_da_co,
+      ghi_chu: state.semantic.ghi_chu,
+      tools: TOOL_DESCRIPTIONS
+    });
+    
+    if (plan.tool === "DONE") break;
+    
+    // EXECUTE (with retry)
+    let params, applyResult;
+    let attempts = 0;
+    let lastError = null;
+    
+    while (attempts < 3) {
+      params = await llmJson(
+        attempts === 0 ? PROMPT_EXECUTE : PROMPT_EXECUTE_RETRY,
+        {
+          tool: plan.tool,
+          mo_ta_yeu_cau: getYeuCauById(state, plan.yeu_cau_id)?.mo_ta,
+          ly_do: plan.ly_do,
+          de_bai: state.semantic.de_bai_goc,
+          diem_da_co: state.semantic.diem_da_co,
+          schema: TOOL_SCHEMAS[plan.tool],
+          examples: FEW_SHOT[plan.tool],
+          last_params: lastError?.params,
+          last_error: lastError?.message
+        }
+      );
+      
+      applyResult = validateAndApply(plan.tool, params, state, plan.yeu_cau_id);
+      if (applyResult.ok) break;
+      lastError = { params, message: applyResult.error };
+      attempts++;
+    }
+    
+    if (!applyResult.ok) {
+      // mark yeu_cau as 'loi', tiếp tục
+      state = markYeuCauError(state, plan.yeu_cau_id, lastError.message);
+      continue;
+    }
+    
+    state = applyResult.newState;
+  }
+  
+  return resolveScene(state.scene);
+}
+```
+
+---
+
+## Vài note quan trọng
+
+**Snapshot & rollback**: mỗi step lưu snapshot bằng structural sharing (immutable). Nếu sau này muốn thêm "rollback step k", chỉ cần `state = history[k].snapshot`. Không phức tạp, nhưng cần thiết kế từ đầu.
+
+**Why 3 prompts thay vì 2**: Tách PLAN khỏi EXECUTE giúp router không phải nghĩ "tool nào + params nào" cùng lúc. Với Gemma3-4B, chia nhỏ task = tăng accuracy đáng kể. Tradeoff: thêm 1 LLM call mỗi step → chậm hơn ~30%. Nếu ưu tiên tốc độ hơn accuracy, có thể gộp PLAN+EXECUTE.
+
+**Few-shot là vô giá**: với mỗi tool, chuẩn bị 2-3 ví dụ `(yeu_cau_mo_ta → params)` thực tế. Đây là phần tăng accuracy lớn nhất, lớn hơn cả tunning prompt.
+
+**Constrained decoding**: nếu Ollama/vLLM của bạn support JSON mode hoặc grammar-constrained decoding (llama.cpp có), bật lên cho EXECUTE. Sẽ giảm 90% lỗi schema mà không cần retry.
+
+---
+
+Bạn muốn mình viết tiếp:
+- (a) Few-shot examples đầy đủ cho 18 tool?
+- (b) Code TypeScript thực tế cho `validateAndApply`, `mergeScene`, `updateSemantic`?
+- (c) Mapping `phep → compute primitive` chi tiết để cài executor cho `lay_diem` và `ve_mat`?
+
+
+ 
+
+
+OK, deploy qua DeepInfra API và ưu tiên accuracy. Để mình check kỹ những gì DeepInfra hỗ trợ trước khi đưa khuyến nghị, vì giả định sai về capability sẽ làm hỏng cả thiết kế.Đã check kỹ DeepInfra. Có vài thông tin quan trọng làm thay đổi thiết kế tối ưu:
+
+## DeepInfra capabilities — những gì có sẵn
+
+**1. Function calling (tool use) — supported trên 73/80 models.** Đây là điểm thay đổi lớn nhất. 73 of 80 models on DeepInfra support function calling (tool use). Function calling = constrained decoding cho tool arguments, đúng kiểu mình cần.
+
+**2. JSON mode** — guarantee tất cả token output conforms to valid JSON, có sẵn miễn phí trên mọi model qua `response_format: {"type": "json_object"}`. Nhưng chỉ guarantee JSON hợp lệ, không guarantee theo schema.
+
+**3. JSON schema strict mode** — DeepInfra docs công khai chỉ nói về `json_object`, nhưng nhiều model trên platform như Qwen3, DeepSeek mới support `json_schema` strict qua API tương thích OpenAI. Không phải mọi model, cần test theo từng model cụ thể.
+
+**4. OpenAI-compatible API** — drop-in replacement, dùng OpenAI SDK với `base_url=https://api.deepinfra.com/v1/openai`.
+
+**5. Models đáng chú ý cho use case của bạn (đầu 2026):**
+
+| Model | Context | Input $/M | Output $/M | Ghi chú |
+|---|---|---|---|---|
+| DeepSeek V3.2 | 128K | ~0.20 | ~0.77 | Reasoning mode, tool use, multilingual mạnh |
+| DeepSeek V3.1 Terminus | 128K | ~0.27 | ~0.95 | Stable, tool use tốt |
+| Qwen3.5-397B-A17B | 262K | cao hơn | cao hơn | Top accuracy, multilingual 201 ngôn ngữ |
+| DeepSeek V4 Pro | 128K+ | ~2.17 | cao | Đỉnh accuracy hiện tại |
+| Kimi K2.6 | dài | tb-cao | tb-cao | Top intelligence trên DeepInfra |
+
+## Khuyến nghị model
+
+**Default cho v1: `deepseek-ai/DeepSeek-V3.2`** cho TẤT CẢ vai trò.
+
+Lý do:
+- Tool use chất lượng cao, output schema-conformant ổn
+- Multilingual rất tốt cho đề Việt
+- 128K context — không cần lo gì về memory budget với 18 tool + state
+- Reasoning mode bật được khi cần (decompose, planning phức tạp)
+- Cost: 1 đề bài chạy ~15 step ≈ ~30k token total ≈ $0.01-0.03/đề
+
+**Upgrade path khi cần accuracy cao hơn**:
+- Decompose: `deepseek-ai/DeepSeek-V4-Pro` (chỉ 1 lần/đề, đầu tư đáng)
+- Plan + Execute: giữ DeepSeek V3.2
+
+Mình KHÔNG khuyên dùng Gemma hay model nhỏ nữa — với DeepInfra, không có ưu thế cost vs DeepSeek. Cùng tiền, model lớn hơn cho accuracy cao hơn nhiều.
+
+## Thay đổi kiến trúc: gộp PLAN + EXECUTE thành 1 tool_call
+
+Đây là thay đổi lớn so với design cũ. Function calling thay đổi cách prompt:
+
+### Trước (3-call/step)
+
+```
+Call 1: PLAN  → chọn tool name
+Call 2: EXECUTE → sinh params
+Call 3: VALIDATE_APPLY (deterministic, không LLM)
+```
+
+### Sau (2-call/step với function calling)
+
+```
+Call 1: AGENT_TURN → model nhận state, chọn tool và sinh params trong 1 lần
+        (output là OpenAI tool_call format, đã được constrained decoding)
+Call 2: VALIDATE_APPLY (deterministic)
+```
+
+Ngắn hơn, nhanh hơn, **chính xác hơn** (vì constrained decoding ép schema). Đây là cải tiến không cần đánh đổi gì.
+
+### AGENT_TURN prompt structure
+
+```python
+tools = [
+  {
+    "type": "function",
+    "function": {
+      "name": "extrude",
+      "description": "Vẽ hình chóp/lăng trụ/hộp/lập phương/chóp cụt — gộp tất cả khối extrude từ một đa giác đáy",
+      "parameters": EXTRUDE_JSON_SCHEMA  # đã viết ở turn trước
+    }
+  },
+  # ... 17 tool khác, kể cả DONE
+]
+
+messages = [
+  {"role": "system", "content": SYSTEM_PROMPT_AGENT},
+  {"role": "user", "content": render_state(state)}  # bao gồm de_bai + yeu_cau + diem_da_co
+]
+
+response = client.chat.completions.create(
+  model="deepseek-ai/DeepSeek-V3.2",
+  messages=messages,
+  tools=tools,
+  tool_choice="required",   # ép phải gọi tool
+  temperature=0.0,
+)
+
+tool_call = response.choices[0].message.tool_calls[0]
+tool_name = tool_call.function.name
+params = json.loads(tool_call.function.arguments)
+```
+
+`tool_choice="required"` ép model phải chọn 1 tool, không cho viết text thường. Đây là feature quan trọng cho agent loop — không có nó model có thể "nói chuyện" thay vì action.
+
+### SYSTEM_PROMPT_AGENT structure
+
+```
+Bạn là agent vẽ hình toán học 3D.
+
+QUY TẮC:
+1. Mỗi lượt chọn ĐÚNG MỘT yêu cầu tiếp theo và gọi tool tương ứng.
+2. Ưu tiên yêu cầu có trang_thai = "dang_lam", sau đó "chua_lam".
+3. Khi tham chiếu điểm, chỉ dùng tên trong "diem_da_co".
+4. Khi tất cả yêu cầu đã xong, gọi DONE.
+5. Nếu yêu cầu cần nhiều bước (vd "vẽ MH vuông góc (SBC)" = tạo H + vẽ cạnh + đánh dấu vuông góc), 
+   làm từng bước, mỗi lượt 1 tool.
+
+WORKFLOW PATTERN cho các thao tác phổ biến:
+- "Vẽ hình chiếu H của X lên mặt (ABC)":
+    Bước 1: lay_diem (phep="project", diem=X, qua_loai="mat", qua_data=[A,B,C])
+    Bước 2: ve_canh (tu=X, den=H, color="#e74c3c")
+    Bước 3: danh_dau_vuong_goc (tai=H, voi=[X, A])
+- "Lấy trung điểm M của AB":
+    lay_diem (phep="midpoint", cua=[A,B])
+- "Vẽ chóp tứ giác đều cạnh đáy a, cao h":
+    extrude (day_loai="tu_giac_deu", day_canh=a, dinh_loai="apex", cao=h)
+```
+
+System prompt là chỗ truyền những "knowledge" mà schema không capture được — như workflow patterns. Pattern là cái Gemma yếu, DeepSeek làm tốt vì train trên agent data nhiều.
+
+## Render state cho mỗi turn
+
+```python
+def render_state(state: AgentState) -> str:
+    return f"""
+ĐỀ BÀI: {state.semantic.de_bai_goc}
+
+CÁC YÊU CẦU:
+{format_yeu_cau(state.semantic.yeu_cau)}
+
+CÁC ĐIỂM ĐÃ CÓ TRONG SCENE: {", ".join(state.semantic.diem_da_co)}
+
+GHI CHÚ: {state.semantic.ghi_chu or "(không)"}
+
+LỊCH SỬ TOOL ĐÃ DÙNG (3 lượt gần nhất):
+{format_recent_history(state.history, n=3)}
+
+Hãy chọn tool tiếp theo và sinh params.
+"""
+
+def format_yeu_cau(yc_list):
+    icons = {"chua_lam": "[ ]", "dang_lam": "[~]", "xong": "[x]", "loi": "[!]"}
+    return "\n".join(f"  {icons[y.trang_thai]} {y.id}: {y.mo_ta}" for y in yc_list)
+```
+
+Nhỏ gọn (~300-500 token), không dồn JSON scene.
+
+## Code skeleton hoàn chỉnh
+
+```python
+from openai import OpenAI
+import json
+from jsonschema import validate, ValidationError
+
+client = OpenAI(
+    base_url="https://api.deepinfra.com/v1/openai",
+    api_key=os.environ["DEEPINFRA_API_KEY"]
+)
+
+MODEL = "deepseek-ai/DeepSeek-V3.2"
+
+# ======== Bước 0: Decompose ========
+
+def decompose(de_bai: str) -> dict:
+    response = client.chat.completions.create(
+        model=MODEL,
+        messages=[
+            {"role": "system", "content": SYSTEM_DECOMPOSE},
+            {"role": "user", "content": f"Đề bài: {de_bai}"}
+        ],
+        response_format={"type": "json_object"},
+        temperature=0.0,
+    )
+    return json.loads(response.choices[0].message.content)
+
+
+# ======== Vòng lặp chính ========
+
+def run_agent(de_bai: str, max_steps: int = 30) -> Scene:
+    decomp = decompose(de_bai)
+    state = init_state(de_bai, decomp)
+    
+    for step in range(max_steps):
+        try:
+            tool_name, params = agent_turn(state)
+        except ToolCallError as e:
+            log_error(state, e)
+            break
+        
+        if tool_name == "DONE":
+            break
+        
+        result = validate_and_apply(tool_name, params, state)
+        if result.ok:
+            state = result.new_state
+        else:
+            # retry 1 lần với error feedback
+            try:
+                tool_name, params = agent_turn(state, retry_feedback=result.error)
+                result = validate_and_apply(tool_name, params, state)
+                if result.ok:
+                    state = result.new_state
+                else:
+                    state = mark_yeu_cau_error(state, result.error)
+            except ToolCallError:
+                state = mark_yeu_cau_error(state, "tool_call_failed")
+    
+    return resolve_scene(state.scene)
+
+
+# ======== Single-turn agent ========
+
+def agent_turn(state, retry_feedback=None):
+    user_message = render_state(state)
+    if retry_feedback:
+        user_message += f"\n\nLẦN TRƯỚC LỖI: {retry_feedback}\nHãy sửa và thử lại."
+    
+    response = client.chat.completions.create(
+        model=MODEL,
+        messages=[
+            {"role": "system", "content": SYSTEM_PROMPT_AGENT},
+            {"role": "user", "content": user_message}
+        ],
+        tools=TOOLS_SPEC,           # 18 tool functions
+        tool_choice="required",
+        temperature=0.0,
+    )
+    
+    msg = response.choices[0].message
+    if not msg.tool_calls:
+        raise ToolCallError("model_did_not_call_tool")
+    
+    call = msg.tool_calls[0]
+    return call.function.name, json.loads(call.function.arguments)
+
+
+# ======== Validate + Apply ========
+
+def validate_and_apply(tool_name, params, state):
+    # 1. Schema validate (jsonschema lib)
+    try:
+        validate(instance=params, schema=TOOL_SCHEMAS[tool_name])
+    except ValidationError as e:
+        return ApplyResult(ok=False, error=f"schema_error: {e.message}")
+    
+    # 2. Semantic validate (refs to existing points, etc.)
+    sem_err = validate_semantic(tool_name, params, state.scene)
+    if sem_err:
+        return ApplyResult(ok=False, error=sem_err)
+    
+    # 3. Generate delta (deterministic)
+    delta = TOOL_HANDLERS[tool_name](params)
+    
+    # 4. Merge + try-resolve
+    new_scene = merge_scene(state.scene, delta)
+    try:
+        resolve_scene(new_scene)  # dry-run resolver
+    except ResolveError as e:
+        return ApplyResult(ok=False, error=f"resolve_error: {e}")
+    
+    # 5. Update semantic memory
+    new_semantic = update_semantic(state.semantic, tool_name, params)
+    new_history = state.history + [HistoryEntry(step+1, tool_name, params, delta)]
+    
+    return ApplyResult(
+        ok=True,
+        new_state=AgentState(new_semantic, new_scene, new_history, state.step+1)
+    )
+```
+
+## TOOLS_SPEC — convert JSON schemas đã viết sang OpenAI function format
+
+```python
+def make_tool_spec(tool_name: str, description: str, schema: dict) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": tool_name,
+            "description": description,
+            "parameters": schema
+        }
+    }
+
+TOOLS_SPEC = [
+    make_tool_spec("extrude",
+        "Vẽ hình chóp/lăng trụ/hộp/lập phương/chóp cụt từ đáy đa giác. "
+        "Dùng dinh_loai='apex' cho chóp, 'translate' cho lăng trụ/hộp, 'scale_translate' cho chóp cụt.",
+        EXTRUDE_SCHEMA),
+    make_tool_spec("ve_hinh_tru", "Vẽ hình trụ", VE_HINH_TRU_SCHEMA),
+    make_tool_spec("ve_hinh_non", "Vẽ hình nón", VE_HINH_NON_SCHEMA),
+    make_tool_spec("ve_hinh_cau", "Vẽ hình cầu", VE_HINH_CAU_SCHEMA),
+    make_tool_spec("lay_toa_do", "Tạo điểm bằng tọa độ tường minh (x,y,z)", LAY_TOA_DO_SCHEMA),
+    make_tool_spec("lay_diem",
+        "Tạo điểm bằng phép tính: trung điểm, trọng tâm, tâm ngoại/nội tiếp, "
+        "điểm chia đoạn, đối xứng, hình chiếu, giao điểm. "
+        "Dùng phep='midpoint'/'centroid'/'circumcenter'/'incenter'/'divide'/'reflect'/'project'/'intersect'.",
+        LAY_DIEM_SCHEMA),
+    # ... các tool còn lại
+    make_tool_spec("DONE", "Đã hoàn tất tất cả yêu cầu, kết thúc và render scene.", DONE_SCHEMA),
+]
+```
+
+## So sánh với design cũ
+
+| Aspect | Design cũ (Gemma3-4B) | Design mới (DeepInfra + DeepSeek) |
+|---|---|---|
+| LLM call/step | 2 (PLAN + EXECUTE) | 1 (AGENT_TURN với tool_choice) |
+| Schema enforcement | Validator ngoài + retry | Constrained decoding native |
+| Context budget | Phải tóm tắt aggressive | 128K thoải mái, không tóm |
+| Decompose | Cần (model yếu) | Vẫn giữ (cho clean architecture, không phải vì model yếu) |
+| Retry rate | Cao (~30%) | Thấp (~5-10%) |
+| Cost/đề ước tính | $0 (local) | ~$0.01-0.03 |
+| Latency/step | 3-8s (local CPU/GPU) | 2-5s (API) |
+
+## Vài điểm thực dụng
+
+**Test trước khi commit**: chạy 5-10 đề thật, đo accuracy. DeepSeek V3.2 mình ước accuracy schema-conformance >95% với function calling. Nếu thấp hơn → có thể cần custom format hoặc nâng lên V4 Pro.
+
+**Cache prompt**: DeepInfra hỗ trợ context caching, cached input ~$0.02-0.05/M vs standard ~$0.23/M — system prompt + tools spec không đổi giữa các step, hoàn toàn cacheable. Có thể giảm 80% cost input.
+
+**Fallback model**: nếu V3.2 fail trên đề khó, retry với V4 Pro hoặc Qwen3.5-397B. Mình thiết kế abstraction layer để swap model là 1 dòng config.
+
+**Logging đầy đủ**: lưu mọi tool_call + state để debug. Đây là agent loop, lỗi thường ở tầng ngữ nghĩa chứ không phải syntax.
+
+---
+
+Bạn muốn mình viết tiếp:
+- (a) Full code TypeScript/Python của `validate_semantic` + `update_semantic` + `merge_scene`?
+- (b) System prompts hoàn chỉnh (DECOMPOSE + AGENT) bằng tiếng Việt với few-shot examples?
+- (c) Test harness — bộ 10 đề mẫu + expected behavior để validate hệ thống?
